@@ -5,25 +5,25 @@
 # B. Prigent
 # 18-May-2026
 # ============================================= #
-'''
+"""
     Collection of RF manipulation adaptated from StimFit toolbox for python.
-'''
+"""
 import logging
 import numpy as np
 from typing import Tuple, Optional
-from pyStimFit.RF_Tools.class_rf import RfWaveform
-from pyStimFit.RF_Tools.pulse_sim import pulse_sim
-from baseLogger import setup_logging
+from pyStimFit.rf_tools.class_rf import RfWaveform
+from pyStimFit.rf_tools.pulse_sim import pulse_sim
+# from baseLogger import setup_logging
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog
-import pyStimFit.RF_Tools.rf_Constructor as rfCons
+import pyStimFit.rf_tools.rf_constructor as rfCons
 
 
 logger = logging.getLogger(__name__)
 
 def read_RF(m_RF)-> RfWaveform:
-    '''
+    """
     Opens an RF pulse file (via GUI if no path provided), parses it, and interpolates it.
 
     Args:
@@ -31,7 +31,7 @@ def read_RF(m_RF)-> RfWaveform:
     
     Returns:
         - RfWaveform object containing the original data.
-    '''
+    """
     if not m_RF.path:
         logger.debug('No file provided, opening GUI file selector.')
         root = tk.Tk()
@@ -82,7 +82,7 @@ def read_RF(m_RF)-> RfWaveform:
     return rf_object 
 
 def scale_RF(m_RF)-> RfWaveform:
-    '''
+    """
     Scales the RF waveform amplitude to achieve the prescribed nominal flip angle.
 
     Calculates the current flip angle area based on the pulse duration (tau) 
@@ -95,9 +95,9 @@ def scale_RF(m_RF)-> RfWaveform:
 
     Returns:
         RfWaveform: The sub-structure with the scaled waveform (in Gauss).
-    '''
+    """
     logger.info('Starting RF amplitude scaling.')
-    gamma = 2 * np.pi * 42.575e6 * 1e-4  # rad / (s * Gauss)
+    gamma = 2 * np.pi * 42.575e6  # rad / s
     
     current_area = np.abs(np.sum(m_RF.rf_waveform))
     dt = m_RF.tau / len(m_RF.rf_waveform)
@@ -113,24 +113,24 @@ def scale_RF(m_RF)-> RfWaveform:
         
     m_RF.rf_waveform = m_RF.rf_waveform * scaling_factor
     
-    logger.debug(f'Gyromagnetic ratio (gamma): {gamma} rad/(s*G)')
+    logger.debug(f'Gyromagnetic ratio (gamma): {gamma} rad/ s')
     logger.debug(f'Target nominal angle: {m_RF.angle}°')
-    logger.info(f"RF Waveform successfully scaled by a factor of {scaling_factor:.6f} (Units: Gauss).")
+    logger.info(f"RF Waveform successfully scaled by a factor of {scaling_factor:.6f} (Units: T).")
     
     return m_RF
 
 def calc_FlipRF(m_RF, m_Dz, m_Nz, m_Gbg) -> RfWaveform:
-    '''Computes the spatial flip angle distribution (slice profile) using the Bloch simulator.
+    """Computes the spatial flip angle distribution (slice profile) using the Bloch simulator.
 
     Args:
         m_RF (RfWaveform): RF pulse waveform structure.
-        m_Dz (Tuple[float, float]): Spatial bounds (z_min, z_max) along the slice axis in cm.
+        m_Dz (Tuple[float, float]): Spatial bounds (z_min, z_max) along the slice axis in m.
         m_Nz (int): Number of spatial points to sample within m_Dz.
-        m_Gbg (float): Background field gradient amplitude (G/cm). Defaults to 0.0.
+        m_Gbg (float): Background field gradient amplitude (T/m). Defaults to 0.0.
 
     Returns:
         RfWaveform: The updated RF object containing the populated .alpha distribution field.
-    '''
+    """
     logger.debug('Magnetization initialization (Mz = 1)')
     z_axis = np.linspace(m_Dz[0], m_Dz[1], m_Nz)
     
@@ -159,7 +159,7 @@ def calc_FlipRF(m_RF, m_Dz, m_Nz, m_Gbg) -> RfWaveform:
     return m_RF
 
 # def calc_FlipRF(m_RF, m_Dz, m_Nz, m_Gbg) -> RfWaveform:
-#     '''Computes the spatial flip angle distribution (slice profile) using the Bloch simulator.
+#     """Computes the spatial flip angle distribution (slice profile) using the Bloch simulator.
 
 #     Uses a low-flip-angle scaling approximation trick to avoid arccos truncation 
 #     and numerical instabilities.
@@ -172,7 +172,7 @@ def calc_FlipRF(m_RF, m_Dz, m_Nz, m_Gbg) -> RfWaveform:
 
 #     Returns:
 #         RfWaveform: The updated RF object containing the populated .alpha distribution field.
-#     '''
+#     """
 #     logger.debug('Magnetization initialization')
 #     z_axis = np.linspace(m_Dz[0], m_Dz[1], m_Nz)
     
@@ -192,17 +192,17 @@ def calc_FlipRF(m_RF, m_Dz, m_Nz, m_Gbg) -> RfWaveform:
 #     return m_RF
 
 def get_RF(m_RF, m_Nrf, m_Dz, m_Nz):
-    '''Populates the RF waveform structure by loading, scaling, and computing its flip angle profile.
+    """Populates the RF waveform structure by loading, scaling, and computing its flip angle profile.
 
     Args:
         m_RF (RfWaveform): Initial RF object holding at least the file path, tau, and target angle.
         m_Nrf (int): Number of points for the interpolated waveform profile (ignored for VERSE).
-        m_Dz (Tuple[float, float]): Spatial range (z_min, z_max) in cm for Bloch simulation.
+        m_Dz (Tuple[float, float]): Spatial range (z_min, z_max) in m for Bloch simulation.
         m_Nz (int): Number of spatial points along the z-axis.
 
     Returns:
         Optional[RfWaveform]: Fully populated RfWaveform object, or None if file loading failed.
-    '''
+    """
     tau_cache = m_RF.tau
     angle_cache = m_RF.angle
     G_cache = m_RF.G

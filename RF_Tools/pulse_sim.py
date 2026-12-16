@@ -5,9 +5,9 @@
 # B. Prigent
 # 18-May-2026
 # ============================================= #
-'''
+"""
 
-'''
+"""
 
 import numpy as np
 import logging
@@ -19,8 +19,7 @@ def pulse_sim(m_M0, m_z, m_RF, m_Gbg=0) -> np.ndarray:
     """
     logger.info('Starting Bloch simulation loop.')
 
-    # Rapport gyromagnétique pour 1H en rad / (s * Gauss)
-    gamma = 2 * np.pi * 42.575e6 * 1e-4  # rad / (s * Gauss)
+    gamma = 2 * np.pi * 42.575e6  # rad / s
     Nt = len(m_RF.rf_waveform)
     
     if Nt == 0:
@@ -33,32 +32,31 @@ def pulse_sim(m_M0, m_z, m_RF, m_Gbg=0) -> np.ndarray:
     if np.isscalar(m_RF.G):
         G_t = np.ones(Nt) * m_RF.G
     else:
-        G_t = m_RF.G * 1e-1 # Conversion G / cm 
+        G_t = m_RF.G
         if len(G_t) != Nt:
             raise ValueError("La longueur du tableau de gradient G doit correspondre à celle de rf_waveform.")
 
-    # Pré-calcul des angles de nutation et phases RF instantanées
     theta_rf = gamma * np.abs(m_RF.rf_waveform) * dt
     phase_rf = np.angle(m_RF.rf_waveform) + np.radians(m_RF.phase)
 
     M = m_M0.astype(np.float64).copy()
 
     for i in range(Nt):
-        # 1. Précession due au gradient
+        # Gradient precession
         phi_g = gamma * (G_t[i] + m_Gbg) * m_z * dt
         cphi, sphi = np.cos(phi_g), np.sin(phi_g)
         Mx, My = M[0, :].copy(), M[1, :].copy()
         M[0, :] = cphi * Mx + sphi * My
         M[1, :] = -sphi * Mx + cphi * My
 
-        # 2. Nutation dans le repère de la RF
+        # Nutation in the RF coordinate system
         theta = theta_rf[i]
         phi = phase_rf[i]
         
         c_p, s_p = np.cos(phi), np.sin(phi)
         ct, st = np.cos(theta), np.sin(theta)
 
-        # Passage dans le repère de la RF
+        # Moving into RF coordinate system
         Mx, My = M[0, :].copy(), M[1, :].copy()
         Mx_rot = c_p * Mx + s_p * My
         My_rot = -s_p * Mx + c_p * My
@@ -67,7 +65,7 @@ def pulse_sim(m_M0, m_z, m_RF, m_Gbg=0) -> np.ndarray:
         My_new = ct * My_rot + st * M[2, :]
         M[2, :] = -st * My_rot + ct * M[2, :]
 
-        # Retour dans le repère du laboratoire
+        # Back in lab coordonate system
         M[0, :] = c_p * Mx_rot - s_p * My_new
         M[1, :] = s_p * Mx_rot + c_p * My_new
 
