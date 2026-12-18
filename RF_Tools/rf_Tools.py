@@ -3,250 +3,152 @@
 # ============================================= #
 # py RF tools
 # B. Prigent
-# 18-May-2026
+# 18-May-2026 (revised 16-Dec-2026)
 # ============================================= #
 """
-    Collection of RF manipulation adaptated from StimFit toolbox for python.
+RF manipulation tools adapted from the StimFit toolbox.
+
+Internal units: B1 in T, gradient in T/m, z in m, tau in s.
+The gradient provided by the user in m_RF.G is assumed to be in mT/m (converted via G_INPUT_TO_SI);
+a gradient read from a file has already been converted to T/m by rf_constructor.
 """
 import logging
-import numpy as np
-from typing import Tuple, Optional
-from pyStimFit.rf_tools.class_rf import RfWaveform
-from pyStimFit.rf_tools.pulse_sim import pulse_sim
-# from baseLogger import setup_logging
 from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog
-import pyStimFit.rf_tools.rf_constructor as rfCons
 
+import numpy as np
+
+from pyStimFit.rf_tools.class_rf import RfWaveform
+from pyStimFit.rf_tools.pulse_sim import pulse_sim, estimate_rewinder_area, GAMMA
+import pyStimFit.rf_tools.rf_constructor as rfCons
 
 logger = logging.getLogger(__name__)
 
-def read_RF(m_RF)-> RfWaveform:
-    """
-    Opens an RF pulse file (via GUI if no path provided), parses it, and interpolates it.
+G_INPUT_TO_SI = 1e-3   # mT/m -> T/m (set to 1.0 if m_RF.G is already in T/m)
 
-    Args:
-        m_RF (Object): Object of the dataclass RfWaveform
-    
+
+def _has_gradient(G) -> bool:
+    return G is not None and bool(np.any(np.asarray(G) != 0))
+
+
+def read_RF(m_RF):
+    """
+    Reads an RF file (graphical selector if no path is given).
     Returns:
-        - RfWaveform object containing the original data.
+        RfWaveform (complex rf_waveform, G in T/m or 0.0), or None if no file was selected.
     """
     if not m_RF.path:
         logger.debug('No file provided, opening GUI file selector.')
+        import tkinter as tk                      # local import: no GUI dependency in batch mode
+        from tkinter import filedialog
         root = tk.Tk()
-        root.withdraw()  
-        
-        ftypes = [
-            ('Varian RF file', '*.RF'),
-            ('Siemens RF file', '*.pta'),
-            ('GE RF file', '*.rho'),
-            ('Text/Simulation file', '*.txt'),
-            ('All files', '*.*')
-        ]
+        root.withdraw()
+        ftypes = [('Varian RF file', '*.RF'), ('Siemens RF file', '*.pta'), ('GE RF file', '*.rho'),
+                  ('Text/Simulation file', '*.txt'), ('All files', '*.*')]
         selected_file = filedialog.askopenfilename(filetypes=ftypes)
         if not selected_file:
             logger.warning('No file selected by the user.')
-            return None, None
+            return None
         m_RF.path = selected_file
-    
-    m_RF.path = Path(m_RF.path)
-    logger.info(f'Reading RF file from: {m_RF.path}')
-    ext = m_RF.path.suffix.lower()
-    logger.debug(f'Detected file extension: {ext}')
 
-    if ext == '.rf':
-        RF = rfCons._read_rf_varian(str(m_RF.path))
-    elif ext == '.pta':
-        RF = rfCons._read_rf_siemens(str(m_RF.path))
-    elif ext == '.rho':
-        RF = rfCons._read_rf_ge(str(m_RF.path))
-    elif ext == '.txt':
+    m_RF.path = Path(m_RF.path)
+    logger.info(f'Reading RF file: {m_RF.path}')
+    ext = m_RF.path.suffix.lower()
+
+    readers = {'.rf': rfCons._read_rf_varian, '.pta': rfCons._read_rf_siemens,
+               '.rho': rfCons._read_rf_ge, '.txt': None}
+    if ext not in readers:
+        raise ValueError(f"RF file extension '{ext}' is not supported.")
+    if ext == '.txt':
         RF, grad = rfCons._read_rf_simulation(m_RF)
     else:
-        raise ValueError(f"RF file extension '{ext}' is not supported.")
-    
-    # !NOTE: Keep waveform complex if the downstream simulation code supports it.
-    # If pulse_sim strictly requires real arrays, uncomment the block below:
-    # if np.iscomplexobj(RF) and np.any(np.iscomplex(RF)):
-    #     logger.warning('Complex RF waveforms not yet supported by simulation. Dropping imaginary part.')
-    #     RF = np.real(RF)
-    
-    # Generate interpolated version
+        RF, grad = readers[ext](str(m_RF.path))
 
-    rf_object = RfWaveform(
-        path=m_RF.path,
-        rf_waveform=RF.astype(complex),
-        G=grad
-    )
-    return rf_object 
+    return RfWaveform(path=m_RF.path,
+                      rf_waveform=np.asarray(RF).astype(complex),
+                      G=grad if grad is not None else 0.0)
 
-def scale_RF(m_RF)-> RfWaveform:
+
+def scale_RF(m_RF) -> RfWaveform:
     """
-    Scales the RF waveform amplitude to achieve the prescribed nominal flip angle.
-
-    Calculates the current flip angle area based on the pulse duration (tau) 
-    and gyromagnetic ratio, then applies a scaling factor to convert the arbitrary 
-    waveform units into Gauss.
-
-    Args:
-        m_RF (RfWaveform): The RF waveform object containing the physical parameters 
-                           (tau, angle) and the raw pulse profile.
-
-    Returns:
-        RfWaveform: The sub-structure with the scaled waveform (in Gauss).
+    Scales the waveform (in T) to obtain the nominal angle m_RF.angle (degrees).
+    Exact at the slice center (z = 0) for a constant-phase RF, VERSE included
+    (at the center only B1 acts). Approximate for a strongly phase-modulated pulse.
     """
+    if not m_RF.tau:
+        raise ValueError("tau (pulse duration) must be set to scale the RF.")
     logger.info('Starting RF amplitude scaling.')
-    gamma = 2 * np.pi * 42.575e6  # rad / s
-    
-    current_area = np.abs(np.sum(m_RF.rf_waveform))
     dt = m_RF.tau / len(m_RF.rf_waveform)
-    alphaC = gamma * dt * current_area
-    alphaC = np.degrees(alphaC)
-    
-    # 2. Facteur d'échelle = Angle voulu / Angle actuel
+    alphaC = np.degrees(GAMMA * dt * np.abs(np.sum(m_RF.rf_waveform)))
+
     if alphaC == 0:
         scaling_factor = 1.0
-        logger.warning("RF waveform integral is zero or pulse duration (tau) is null. Forcing scaling factor to 1.0.")
+        logger.warning("RF waveform integral is zero. Forcing scaling factor to 1.0.")
     else:
         scaling_factor = m_RF.angle / alphaC
-        
+
     m_RF.rf_waveform = m_RF.rf_waveform * scaling_factor
-    
-    logger.debug(f'Gyromagnetic ratio (gamma): {gamma} rad/ s')
-    logger.debug(f'Target nominal angle: {m_RF.angle}°')
-    logger.info(f"RF Waveform successfully scaled by a factor of {scaling_factor:.6f} (Units: T).")
-    
+    logger.info(f"RF scaled by {scaling_factor:.6g} (target {m_RF.angle}°, units: T).")
     return m_RF
 
-def calc_FlipRF(m_RF, m_Dz, m_Nz, m_Gbg) -> RfWaveform:
-    """Computes the spatial flip angle distribution (slice profile) using the Bloch simulator.
+
+def calc_FlipRF(m_RF, m_Dz, m_Nz, m_Gbg=0.0, m_df=0.0) -> RfWaveform:
+    """
+    Flip angle profile alpha(z) in degrees (Bloch, starting from Mz = 1).
+    alpha = arctan2(|Mxy|, Mz): insensitive to phase wind-up; covers [0, 180°].
 
     Args:
-        m_RF (RfWaveform): RF pulse waveform structure.
-        m_Dz (Tuple[float, float]): Spatial bounds (z_min, z_max) along the slice axis in m.
-        m_Nz (int): Number of spatial points to sample within m_Dz.
-        m_Gbg (float): Background field gradient amplitude (T/m). Defaults to 0.0.
-
-    Returns:
-        RfWaveform: The updated RF object containing the populated .alpha distribution field.
+        m_Dz  : (z_min, z_max) in m
+        m_Nz  : number of points along z
+        m_Gbg : background gradient (T/m)
+        m_df  : off-resonance (Hz)
     """
-    logger.debug('Magnetization initialization (Mz = 1)')
     z_axis = np.linspace(m_Dz[0], m_Dz[1], m_Nz)
-    
-    # 1. On initialise TOUJOURS sur l'axe Z pour calculer le profil de bascule pur
-    #    (Que ce soit une excitation 90° ou une refocalisation 180°)
     M0 = np.zeros((3, len(z_axis)))
-    M0[2, :] = 1.0 
-    
-    # 2. Simulation de Bloch
-    M_final = pulse_sim(M0, z_axis, m_RF, m_Gbg)
-    
-    # 3. Extraction de l'angle 
-    Mx = M_final[0, :]
-    My = M_final[1, :]
-    Mz = M_final[2, :]
-    
-    # La magnitude transverse M_perp est immunisée contre le déphasage (phase wind-up)
-    # causé par le gradient de sélection de coupe pendant l'impulsion.
-    M_perp = np.sqrt(Mx**2 + My**2)
-    
-    # arctan2 gère nativement la bascule géométrique de [0, 180°]
-    alpha_rad = np.arctan2(M_perp, Mz)
-    m_RF.alpha = np.degrees(alpha_rad)
-
-    logger.info(f"Spatial flip angle distribution (.alpha) successfully evaluated.")
+    M0[2, :] = 1.0
+    M_final = pulse_sim(M0, z_axis, m_RF, m_Gbg, m_df)
+    M_perp = np.hypot(M_final[0], M_final[1])
+    m_RF.alpha = np.degrees(np.arctan2(M_perp, M_final[2]))
+    logger.info("Spatial flip angle distribution (.alpha) successfully evaluated.")
     return m_RF
 
-# def calc_FlipRF(m_RF, m_Dz, m_Nz, m_Gbg) -> RfWaveform:
-#     """Computes the spatial flip angle distribution (slice profile) using the Bloch simulator.
 
-#     Uses a low-flip-angle scaling approximation trick to avoid arccos truncation 
-#     and numerical instabilities.
+def calc_rewinder_area(m_RF, m_Dz, m_Nz, m_Gbg=0.0, m_df=0.0) -> float:
+    """Area (T.s/m) of the optimal rewinding lobe for an excitation (see estimate_rewinder_area)."""
+    z_axis = np.linspace(m_Dz[0], m_Dz[1], m_Nz)
+    return estimate_rewinder_area(m_RF, z_axis, m_Gbg, m_df)
 
-#     Args:
-#         m_RF (RfWaveform): RF pulse waveform structure.
-#         m_Dz (Tuple[float, float]): Spatial bounds (z_min, z_max) along the slice axis in cm.
-#         m_Nz (int): Number of spatial points to sample within m_Dz.
-#         m_Gbg (float): Background field gradient amplitude (G/cm). Defaults to 0.0.
 
-#     Returns:
-#         RfWaveform: The updated RF object containing the populated .alpha distribution field.
-#     """
-#     logger.debug('Magnetization initialization')
-#     z_axis = np.linspace(m_Dz[0], m_Dz[1], m_Nz)
-    
-#     # 1. Aimantation initiale (Mz = 1.0 partout)
-#     M0 = np.zeros((3, len(z_axis)))
-#     M0[2, :] = 1.0 
-    
-#     rf_original = m_RF.rf_waveform.copy()
-#     m_RF.rf_waveform = 1e-4 * rf_original
-#     M_final = pulse_sim(M0, z_axis, m_RF, m_Gbg)
-    
-#     m_RF.rf_waveform = rf_original
-#     mz_clipped = np.clip(M_final[2, :], -1.0, 1.0)
-#     m_RF.alpha = 1e4 * np.degrees(np.arccos(mz_clipped))
-
-#     logger.info("Spatial flip angle distribution (.alpha) successfully evaluated in degrees.")
-#     return m_RF
-
-def get_RF(m_RF, m_Nrf, m_Dz, m_Nz):
-    """Populates the RF waveform structure by loading, scaling, and computing its flip angle profile.
-
-    Args:
-        m_RF (RfWaveform): Initial RF object holding at least the file path, tau, and target angle.
-        m_Nrf (int): Number of points for the interpolated waveform profile (ignored for VERSE).
-        m_Dz (Tuple[float, float]): Spatial range (z_min, z_max) in m for Bloch simulation.
-        m_Nz (int): Number of spatial points along the z-axis.
-
-    Returns:
-        Optional[RfWaveform]: Fully populated RfWaveform object, or None if file loading failed.
+def get_RF(m_RF, m_Nrf, m_Dz, m_Nz, m_Gbg=0.0, m_df=0.0):
     """
-    tau_cache = m_RF.tau
-    angle_cache = m_RF.angle
-    G_cache = m_RF.G
-    ref_cache = m_RF.ref
-    phase_cache = m_RF.phase
+    Loads, resamples (m_Nrf points), scales and computes the slice profile.
+    Returns: complete RfWaveform, or None if no file was loaded.
+    """
+    tau, angle, G_user = m_RF.tau, m_RF.angle, m_RF.G
+    ref, phase = m_RF.ref, m_RF.phase
+
     loaded_rf = read_RF(m_RF)
-    
     if loaded_rf is None:
         logger.error("Failed to load the RF waveform file.")
         return None
-    
-    loaded_rf.tau = tau_cache
-    loaded_rf.angle = angle_cache
-    loaded_rf.ref = ref_cache
-    loaded_rf.phase = phase_cache
-    
-    if G_cache != 0.0:
-        loaded_rf.G = G_cache
 
-    is_dynamic_grad = isinstance(loaded_rf.G, (list, np.ndarray)) and len(loaded_rf.G) > 1
+    loaded_rf.tau, loaded_rf.angle = tau, angle
+    loaded_rf.ref, loaded_rf.phase = ref, phase
 
-    if is_dynamic_grad:
-        logger.info("Impulsion VERSE détectée. Interpolation conjointe RF + Gradient.")
-        if len(loaded_rf.rf_waveform) != m_Nrf:
-            t_old = np.linspace(0, 1, len(loaded_rf.rf_waveform))
-            t_new = np.linspace(0, 1, m_Nrf)
-            
-            # Interpolation complexe pour le B1
-            r_interp = np.interp(t_new, t_old, np.real(loaded_rf.rf_waveform))
-            i_interp = np.interp(t_new, t_old, np.imag(loaded_rf.rf_waveform))
-            loaded_rf.rf_waveform = r_interp + 1j * i_interp
-            
-            # Interpolation pour le gradient
-            loaded_rf.G = np.interp(t_new, t_old, loaded_rf.G)
-        else:
-            interp_waveform = rfCons._interpolate_rf(loaded_rf.rf_waveform, m_Nrf)
-            if interp_waveform is not None:
-                loaded_rf.rf_waveform = interp_waveform
-            
-    # Application de l'échelle pour la conversion en Gauss
-    logging.debug(f'Sum of the real and imaginary part of rf {(np.sum(loaded_rf.rf_waveform))}')
-    loaded_rf_scaled = scale_RF(loaded_rf)
-    
-    # Évaluation du profil de coupe spatial
-    final_rf = calc_FlipRF(loaded_rf_scaled, m_Dz, m_Nz, m_Gbg=0.0)
+    # Gradient: user value (mT/m -> T/m) takes priority, otherwise the file's (already in T/m)
+    if _has_gradient(G_user):
+        G = np.asarray(G_user, dtype=float) * G_INPUT_TO_SI
+        loaded_rf.G = float(G) if G.ndim == 0 else G
+        logger.info("User-provided gradient used (converted to T/m).")
+    elif not _has_gradient(loaded_rf.G):
+        logger.warning("No gradient provided or read from the file: G = 0 (no slice selection).")
+        loaded_rf.G = 0.0
 
-    return final_rf
+    # Joint resampling of RF + gradient (VERSE) to m_Nrf points
+    if m_Nrf and len(loaded_rf.rf_waveform) != m_Nrf:
+        loaded_rf.rf_waveform = rfCons._interpolate_rf(loaded_rf.rf_waveform, m_Nrf)
+    if np.ndim(loaded_rf.G) > 0 and len(loaded_rf.G) != len(loaded_rf.rf_waveform):
+        loaded_rf.G = rfCons._interpolate_rf(np.asarray(loaded_rf.G, dtype=float), len(loaded_rf.rf_waveform))
+
+    logger.debug(f'Sum of rf = {np.sum(loaded_rf.rf_waveform)}')
+    loaded_rf = scale_RF(loaded_rf)
+    return calc_FlipRF(loaded_rf, m_Dz, m_Nz, m_Gbg=m_Gbg, m_df=m_df)

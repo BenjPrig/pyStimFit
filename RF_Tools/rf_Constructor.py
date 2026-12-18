@@ -3,173 +3,141 @@
 # ============================================= #
 # py RF reader
 # B. Prigent
-# 18-May-2026
+# 18-May-2026 (revised 16-Dec-2026)
 # ============================================= #
 """
-    Collection of low-level RF waveform parsers for various MRI vendors.
+Low-level RF file readers.
+
+Return convention: every reader returns (rf, grad)
+    rf   : complex np.ndarray (file units, scaling is done by scale_RF)
+    grad : gradient in T/m (np.ndarray) if the file contains one, otherwise None
 """
 
+import logging
+import re
+from typing import Optional, Tuple
+
 import numpy as np
-import logging 
 import pandas as pd
-from typing import Tuple, Optional
+
 logger = logging.getLogger(__name__)
 
-def _read_rf_varian(m_fname) -> np.ndarray:
-    """Reads a Varian/Agilent format RF pulse file.
 
-    Args:
-        m_fname (Path): Path to the .RF file.
-
-    Returns:
-        np.ndarray: Complex RF waveform array
-    """
+def _read_rf_varian(m_fname) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Varian/Agilent (.RF): lines 'phase(deg) amplitude repetitions'."""
     logger.info(f'Reading varian RF file: {m_fname}')
     rf_list = []
-    
     with open(m_fname, 'r') as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith('#'):
                 continue
-                
             vals = [float(x) for x in line.split()]
             if len(vals) < 3:
                 continue
-                
             phase, amp, reps = vals[0], vals[1], int(vals[2])
-            
-            if abs(phase - 180) < 0.01:
-                rf_val = -amp
-            elif abs(phase) < 0.001:
-                rf_val = amp
-            else:
-                rf_val = amp * np.exp(1j * phase * np.pi / 180)
-                
-            rf_list.extend([rf_val] * reps)
+            rf_list.extend([amp * np.exp(1j * np.radians(phase))] * reps)
     logger.info(f'{m_fname} converted successfully.')
-            
-    return np.array(rf_list, dtype=complex)
+    return np.array(rf_list, dtype=complex), None
 
 
-def _read_rf_siemens(m_fname) -> np.ndarray:
-    """Reads a Siemens format (.pta) RF pulse file.
-
-    Args:
-        m_fname (Path): Path to the .pta file.
-
-    Returns:
-        np.ndarray: Complex RF waveform array.
+def _read_rf_siemens(m_fname) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """
+    Siemens (.pta).
+    ASSUMPTION TO CHECK ON YOUR FILES: data lines 'amplitude phase(rad) ; comment',
+    header lines of the form 'KEY: value'.
     """
     logger.info(f'Reading siemens RF file: {m_fname}')
-    df = pd.read_csv(filepath, sep='\s+', comment=';', header=None, skip_blank_lines=True)
-    logger.info(f'{m_fname} converted successfully.')
-    return np.array(rf_list, dtype=complex)
+    amps, phases = [], []
+    with open(m_fname, 'r') as f:
+        for line in f:
+            line = line.split(';')[0].strip()
+            if not line or ':' in line:
+                continue
+            parts = line.split()
+            try:
+                amps.append(float(parts[0]))
+                phases.append(float(parts[1]))
+            except (ValueError, IndexError):
+                continue
+    if not amps:
+        raise ValueError(f"No RF data read from {m_fname} (unrecognized .pta format).")
+    rf = np.array(amps) * np.exp(1j * np.array(phases))
+    logger.info(f'{m_fname} converted successfully ({len(rf)} points).')
+    return rf, None
 
 
-def _read_rf_ge(m_fname):
-    """Reads a GE format (.rho) RF pulse file.
-
-    Args:
-        m_fname (Path): Path to the .pta file.
-
-    Returns:
-        np.ndarray: Complex RF waveform array.
-    """
+def _read_rf_ge(m_fname) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """GE (.rho): big-endian int16, 32-word header and 2 trailing words."""
     logger.info(f'Reading GE RF file: {m_fname}')
-    
-    # '>' for Big-Endian, 'i2' for int16 (2 bytes)
     with open(m_fname, 'rb') as f:
         RF = np.fromfile(f, dtype='>i2')
-        
-    if len(RF) > 34:
-        RF = RF[32:-2]
-    else:
-        RF = np.array([])
+    RF = RF[32:-2] if len(RF) > 34 else np.array([])
     logger.info(f'{m_fname} converted successfully.')
-    return RF.astype(float)
+    return RF.astype(float).astype(complex), None
 
 
 def _interpolate_rf(m_RF, m_Nrf) -> np.ndarray:
-    """Linearly interpolates the RF signal to a target number of points N.
-
-    Args:
-        m_RF (np.ndarray): Original RF waveform array.
-        m_Nrf (int): Desired number of points in the resampled array.
-
-    Returns:
-        np.ndarray: Resampled RF waveform array.
-    """
+    """Linear interpolation (real or complex) to m_Nrf points."""
+    m_RF = np.asarray(m_RF)
     if len(m_RF) <= 1:
-        return np.zeros(m_Nrf)
-        
+        return np.zeros(m_Nrf, dtype=complex if np.iscomplexobj(m_RF) else float)
     t1 = np.arange(len(m_RF))
     t2 = np.linspace(0, len(m_RF) - 1, m_Nrf)
-
     if np.iscomplexobj(m_RF):
-        real_interp = np.interp(t2, t1, np.real(m_RF))
-        imag_interp = np.interp(t2, t1, np.imag(m_RF))
-        logger.info(f'Complex interpolation finished.')
-        return real_interp + 1j * imag_interp
-    else:
-        logger.info(f'Real interpolation finished.')
-        return np.interp(t2, t1, m_RF)
-    
-def _read_rf_simulation(m_RF) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    """
-    Reads a .txt simulation file
-    Column 1 : Amplitude (B1)
-    Column 3 : Phase (RF-Signal_Phase)
+        return np.interp(t2, t1, m_RF.real) + 1j * np.interp(t2, t1, m_RF.imag)
+    return np.interp(t2, t1, m_RF)
 
-    Args:
-        m_fname (Path): Path to the .pta file.
 
-    Returns:
-        np.ndarray: Complex RF waveform array
+def _find_col(columns, patterns) -> Optional[str]:
+    for pat in patterns:
+        for c in columns:
+            if re.search(pat, c):
+                return c
+    return None
+
+
+def _read_rf_simulation(m_RF) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     """
-    
+    Simulation .txt/.tsv file (tab-separated).
+    Expected columns (case-insensitive, frequency-independent):
+        - B1 (µT); otherwise 'amplitude' / 'rf-signal(...)' (arbitrary units, rescaled afterwards)
+        - phase in degrees ('rf-signalphase(...)' or 'phase')
+        - slice-select gradient in mT/m ('zgradient...' / 'gradient'), optional
+    Returns (rf, grad_T_per_m or None).
+    """
     logger.info(f"Reading .txt/tsv RF file: {m_RF.path}")
-    
-    df = pd.read_csv(m_RF.path, sep=r'\t', comment='#', engine='python')
-    df.columns = [col.lower() for col in df.columns]
-    
-    logger.debug(f'Column of the df file {df.head}')
-    
-    amp_col = next((c for c in df.columns if 'rf-signal(ch.0,1h,123.2mhz)' in c or 'amplitude' in c), None)
-    b1_col = next((c for c in df.columns if 'b1' in c), None)
-    logger.debug(f"La colonne choisie pour l'amplitude est {amp_col}")
-    # phase_col = next((c for c in df.columns if 'phase' in c), None)
-    phase_col = next((c for c in df.columns if 'rf-signalphase(ch.0,1h,123.2mhz)' in c), None)
+    df = pd.read_csv(m_RF.path, sep='\t', comment='#', engine='python')
+    df.columns = [col.strip().lower() for col in df.columns]
+    logger.debug(f'Columns: {list(df.columns)}')
 
-    if not amp_col or not phase_col:
-        logger.error("Colonnes 'B1' (ou 'Amplitude') et/ou 'RF-Signal_Phase' (ou 'Phase') introuvables.")
-        return np.array([], dtype=complex)
-    
-    amp = df[amp_col].to_numpy() # V
-    b1 = df[b1_col].to_numpy() # µT
-    b1_si = b1 * 1e-6 # T
-    phase = df[phase_col].to_numpy()
+    b1_col = _find_col(df.columns, [r'^b1'])
+    amp_col = _find_col(df.columns, [r'amplitude', r'^rf-signal\('])
+    phase_col = _find_col(df.columns, [r'rf-signalphase\(', r'phase'])
+    if phase_col is None or (b1_col is None and amp_col is None):
+        raise ValueError(f"B1/amplitude and/or phase columns not found in {m_RF.path}. "
+                         f"Available columns: {list(df.columns)}")
 
-    if m_RF.G == 0.0 :
-            grad_candidates = ['zgradient', 'zgradient(gpa0)', 'gradient']
-            grad_col = next((c for c in grad_candidates if c in df.columns), None)
-            
-            if grad_col is None:
-                # Si la colonne n'est toujours pas trouvée, on log les colonnes existantes et on arrête proprement
-                logger.error(f"Colonne de gradient introuvable. Colonnes disponibles dans le fichier : {list(df.columns)}")
-                raise ValueError(f"Impossible de trouver le gradient dans le fichier {m_RF.path}. Vérifiez le nom des colonnes.")
-                
-            grad = df[grad_col].to_numpy() #mT /m
-            grad_si = grad * 1e-3 #T/m
+    if b1_col is not None:
+        amp = df[b1_col].to_numpy(dtype=float) * 1e-6     # µT -> T
     else:
-        logger.info(f"Constant Gss found, taking the given value {m_RF.G}.")
-        grad_si = np.ones(len(amp)) * m_RF.G * 1e-3 #T/m
-    
-    rf_array = b1_si * np.exp(1j * np.radians(phase))
-    # rf_array = amp * np.exp(1j * np.radians(phase))
-    
-    logger.debug(f'Magnitude sum = {np.sum(amp)}, and {len(amp)} number of point')
-    logger.debug(f'Phase sum = {np.sum(phase)}, and {len(phase)} number of point')
-    logger.debug(f'Gradient sum = {np.sum(grad)}, and {len(grad)} number of point')
-    return rf_array, grad_si
+        logger.warning("B1 column missing: using the amplitude (arbitrary units).")
+        amp = df[amp_col].to_numpy(dtype=float)
+    phase = df[phase_col].to_numpy(dtype=float)           # degrees
+    rf_array = amp * np.exp(1j * np.radians(phase))
 
+    time_col = _find_col(df.columns, [r'^time', r'^t$'])
+    if time_col is not None:
+        dts = np.diff(df[time_col].to_numpy(dtype=float))
+        if len(dts) and not np.allclose(dts, dts[0], rtol=1e-3):
+            logger.warning("Non-uniform time step detected: the simulation assumes uniform sampling.")
+
+    grad_si = None
+    grad_col = _find_col(df.columns, [r'z.?gradient', r'gradient'])
+    if grad_col is not None:
+        grad_si = df[grad_col].to_numpy(dtype=float) * 1e-3   # mT/m -> T/m
+    else:
+        logger.info("No gradient column in the file.")
+
+    logger.debug(f'{len(amp)} points; phase sum = {np.sum(phase):.3f}')
+    return rf_array, grad_si

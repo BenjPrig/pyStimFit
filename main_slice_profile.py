@@ -69,11 +69,11 @@ def plot_rf_and_profile_dynamic(m_rf_pulse: rf.RfWaveform, m_refocus_rf: rf.RfWa
     time_exc = np.linspace(0, m_rf_pulse.tau * 1e3, len(m_rf_pulse.rf_waveform)) # ms
     time_ref = np.linspace(0, m_refocus_rf.tau * 1e3, len(m_refocus_rf.rf_waveform)) # ms
 
-    # Création d'une grille 2 lignes x 3 colonnes
+    # 2 rows x 4 columns grid
     fig, axs = plt.subplots(2, 4, figsize=(18, 8))
     fig.suptitle("StimFit Python RF Module - Validation Plots", fontsize=14, fontweight='bold')
 
-    # --- COLONNE 1 : RF Waveforms ---
+    # --- COLUMN 1: RF waveforms ---
     axs[0, 0].plot(time_exc, np.real(m_rf_pulse.rf_waveform), label='Real (I)', color='tab:blue')
     axs[0, 0].plot(time_exc, np.imag(m_rf_pulse.rf_waveform), label='Imag (Q)', color='tab:orange', linestyle='--')
     axs[0, 0].plot(time_exc, np.abs(m_rf_pulse.rf_waveform), label='Magnitude', color='black', alpha=0.5)
@@ -92,7 +92,7 @@ def plot_rf_and_profile_dynamic(m_rf_pulse: rf.RfWaveform, m_refocus_rf: rf.RfWa
     axs[1, 0].grid(True)
     axs[1, 0].legend()
 
-        # --- COLONNE 2 : Gradient ---
+        # --- COLUMN 2: Gradient ---
     axs[0, 1].plot(time_exc, np.real(m_rf_pulse.G), label='Grad Exc', color='tab:blue')
     axs[0, 1].set_title(f"Gradient")
     axs[0, 1].set_xlabel("Time (ms)")
@@ -107,7 +107,7 @@ def plot_rf_and_profile_dynamic(m_rf_pulse: rf.RfWaveform, m_refocus_rf: rf.RfWa
     axs[1, 1].grid(True)
     axs[1, 1].legend()
 
-    # --- COLONNE 3 : Flip Angle Profiles ---
+    # --- COLUMN 3: Flip angle profiles ---
     axs[0, 2].plot(z_axis*100, m_rf_pulse.alpha, color='tab:blue', lw=2)
     axs[0, 2].set_title("Excitation Profile (Degrees)")
     axs[0, 2].set_xlabel("Position (cm)")
@@ -120,8 +120,8 @@ def plot_rf_and_profile_dynamic(m_rf_pulse: rf.RfWaveform, m_refocus_rf: rf.RfWa
     axs[1, 2].set_ylabel("Flip Angle (Degrees)")
     axs[1, 2].grid(True)
 
-    # --- COLONNE 4 : Normalized Mt (au) ---
-    # Excitation : Mt = sin(alpha)
+    # --- COLUMN 4: Normalized Mt (au) ---
+    # Excitation: Mt = sin(alpha)
     Mt_exc = np.sin(np.radians(m_rf_pulse.alpha))
     axs[0, 3].plot(z_axis*100, Mt_exc, color='tab:blue', lw=2)
     axs[0, 3].set_title("Excitation Profile - Mt (au)")
@@ -130,7 +130,7 @@ def plot_rf_and_profile_dynamic(m_rf_pulse: rf.RfWaveform, m_refocus_rf: rf.RfWa
     axs[0, 3].set_ylim(0, 1.05)
     axs[0, 3].grid(True)
 
-    # Refocalisation : Efficacité = sin^2(alpha/2)
+    # Refocusing: efficiency = sin^2(alpha/2)
     Mt_ref = np.sin(np.radians(m_refocus_rf.alpha / 2.0))**2
     axs[1, 3].plot(z_axis*100, Mt_ref, color='tab:red', lw=2)
     axs[1, 3].set_title("Refocusing Profile - Mt (au)")
@@ -153,8 +153,8 @@ def main():
     bound_val = args.bound
     sim_bounds_z = (-bound_val, bound_val)
     
-    # Définition des dossiers de sortie dynamiques basés sur le bound
-    out_base = Path(f"./results/bound_{bound_val}_128_irstea")
+    # Dynamic output folders based on the bound
+    out_base = Path(f"./results/bound_{bound_val}_128_lowsar_rodrigues_newtau_10cm")
     out_exc = out_base / "exc"
     out_ref = out_base / "ref"
     save_fig = out_base / f"result_bound_{bound_val}.png"
@@ -179,28 +179,28 @@ def main():
     pulse_excitation_normal = rf.RfWaveform(tau=3.07e-3, angle=90.0, G=0.0, ref=1.0, phase=0.0, path=excitation_file_normsar)
     pulse_refocus_normal = rf.RfWaveform(tau=2.95e-3, angle=180.0, G=0.0, ref=0.0, phase=90.0, path=refocalisation_file_normsar)
 
-    pulse_excitation_lowsar = rf.RfWaveform(tau=2.56e-3, angle=90.0, G=0.0, ref=1.0, phase=0.0, path=excitation_file_lowsar)
-    pulse_refocus_lowsar = rf.RfWaveform(tau=3.84e-3, angle=180.0, G=0.0, ref=0.0, phase=90.0, path=refocalisation_file_lowsar)
+    pulse_excitation_lowsar = rf.RfWaveform(tau=4.21e-3, angle=90.0, G=0.0, ref=1.0, phase=0.0, path=excitation_file_lowsar)
+    pulse_refocus_lowsar = rf.RfWaveform(tau=6.35e-3, angle=180.0, G=0.0, ref=0.0, phase=90.0, path=refocalisation_file_lowsar)
     
     pulse_excitation_irstea_fast= rf.RfWaveform(tau=2.77e-3, angle=90.0, G=0.0, ref=1.0, phase=0.0, path=excitation_file_irstea)
-    pulse_refocus_lowsar_irstea_fast = rf.RfWaveform(tau=2.84e-3, angle=180.0, G=0.0, ref=0.0, phase=90.0, path=refocalisation_file_irstea)
+    pulse_refocus_irstea_fast = rf.RfWaveform(tau=2.84e-3, angle=180.0, G=0.0, ref=0.0, phase=90.0, path=refocalisation_file_irstea)
 
     sim_points_z = 128
 
     logger.info("Processing Excitation Pulse...")
-    m_excitation_rf = tool.get_RF(m_RF=pulse_excitation_irstea_fast, m_Nrf= 2770, m_Dz=sim_bounds_z, m_Nz=sim_points_z)
+    m_excitation_rf = tool.get_RF(m_RF=pulse_excitation_lowsar, m_Nrf= 4210, m_Dz=sim_bounds_z, m_Nz=sim_points_z)
 
     logger.info("Processing Refocusing Pulse...")
-    m_refocus_rf = tool.get_RF(m_RF=pulse_refocus_lowsar_irstea_fast, m_Nrf=2840, m_Dz=sim_bounds_z, m_Nz=sim_points_z)
+    m_refocus_rf = tool.get_RF(m_RF=pulse_refocus_lowsar, m_Nrf=6350, m_Dz=sim_bounds_z, m_Nz=sim_points_z)
     
-    print(f"Gradient moyen Excitation : {np.mean(np.abs(m_excitation_rf.G)*1e3):.3f} mT/m")
-    print(f"Gradient moyen Refocalisation : {np.mean(np.abs(m_refocus_rf.G)*1e3):.3f} mT/m")
+    print(f"Mean excitation gradient: {np.mean(np.abs(m_excitation_rf.G)*1e3):.3f} mT/m")
+    print(f"Mean refocusing gradient: {np.mean(np.abs(m_refocus_rf.G)*1e3):.3f} mT/m")
     if m_excitation_rf is not None and m_refocus_rf is not None:
         logger.info("Exporting analytical data...")
         export_test_data_to_tsv(m_excitation_rf, sim_bounds_z, m_output_dir=str(out_exc))
         export_test_data_to_tsv(m_refocus_rf, sim_bounds_z, m_output_dir=str(out_ref))
         
-        # Astuce : on modifie un peu plot_rf_and_profile pour qu'il prenne le chemin de sauvegarde
+        # Tip: plot_rf_and_profile was slightly modified so that it takes the save path
         plot_rf_and_profile_dynamic(m_excitation_rf, m_refocus_rf, m_z_bounds=sim_bounds_z, m_nz=sim_points_z, m_save_path=save_fig)
     else:
         logger.error("An error occurred. Aborting plot.")
